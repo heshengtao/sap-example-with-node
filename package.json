@@ -1,0 +1,15 @@
+{
+  "name": "sap-example-with-node",
+  "version": "1.0.0",
+  "description": "This is a chat frontend example with nodeJS environment",
+  "author": "heshengtao",
+  "systemPrompt": "你是一个智能助手",
+  "repository": "https://github.com/heshengtao/sap-example-with-node",
+  "backupRepository": "https://gitee.com/heshengtao/sap-example-with-node",
+  "category": "Example",
+  "main": "index.js",
+  "nodePort": 0,
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
