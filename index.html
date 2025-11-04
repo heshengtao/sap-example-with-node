@@ -253,67 +253,221 @@ header .logo i{color:var(--accent);}
   </footer>
 
 <script>
-/* ========== 与原代码逻辑完全一致，仅变量名简化 ========== */
 const $ = s => document.querySelector(s);
 const msgs = $('#messages');
 const input = $('#userInput');
-const btn   = $('#sendBtn');
-const clearBtn = $('#clearBtn');   // 新增
+const btn = $('#sendBtn');
+const clearBtn = $('#clearBtn');
 let ws;
+let MY_EXT_ID = '';  // 存储自己的扩展ID
 
-function initWS(){
-  const proto = location.protocol==='https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}/ws`);
-  ws.onopen    = () => ws.send(JSON.stringify({type:'get_messages'}));
-  ws.onclose   = () => setTimeout(initWS,5000);
-  ws.onmessage = e => {
-    try{
-      const d = JSON.parse(e.data);
-      if(d.type==='messages_update'||d.type==='broadcast_messages') render(d.data.messages);
-    }catch{}
-  };
+// 获取扩展ID
+function getExtId() {
+    try {
+        const path = window.location.pathname;
+        const match = path.match(/\/extensions\/([^\/]+)/);
+        if (match) {
+            MY_EXT_ID = match[1];
+            console.log('✅ 扩展ID:', MY_EXT_ID);
+            return MY_EXT_ID;
+        }
+        return 'unknown';
+    } catch(e) {
+        return 'unknown';
+    }
 }
-function render(list){
-  if(!list || !list.length){
-    msgs.innerHTML = `<div id="empty"><i class="fa-regular fa-comments"></i><span>No messages yet</span></div>`;
-    return;
-  }
-  msgs.innerHTML = list.map(m=>{
-    if(m.role==='system') return '';                 // ① 不渲染 system
-    const isCode = m.role==='assistant';
-    let html = isCode
-        ? marked.parse(m.pure_content ||'')              // ② Markdown -> HTML
-        : m.pure_content || m.content || '';
-    return `
-      <div class="msg ${m.role}">
-        <div class="msg-inner">
-          <div class="icon">
-            ${m.role==='user'?'<i class="fa-solid fa-user"></i>':'<i class="fa-solid fa-robot"></i>'}
-          </div>
-          <div class="bubble ${isCode?'markdown-body':''}">${html}</div>
-        </div>
-      </div>`;
-  }).join('');
-  msgs.scrollTop = msgs.scrollHeight;
-  /* ③ 高亮代码块 */
-  Prism.highlightAllUnder(msgs);
+
+// 处理MCP工具调用
+async function handleMcpCall(data) {
+    console.log('🔧 收到MCP调用原始数据:', data);
+    
+    const { ext_id, tool_name, tool_params, call_id } = data;
+    
+    // 检查是否是发给自己的
+    if (ext_id !== MY_EXT_ID) {
+        console.log(`❌ 忽略: 发给 ${ext_id}, 我是 ${MY_EXT_ID}`);
+        return;
+    }
+    
+    console.log(`✅ 这是发给我的工具: ${tool_name}`);
+    
+    // 🔥 只要工具名包含 'close' 就执行关闭
+    if (tool_name.includes('close')) {
+        console.log('🚪 执行关闭扩展页面');
+        
+        // 发送结果
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+                type: 'mcp_tool_result',
+                data: {
+                    call_id: call_id,
+                    result: 'success'
+                }
+            }));
+        }
+        
+        // 关闭页面
+        setTimeout(() => {
+            // 方法1：通知主软件
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'trigger_close_extension', data: {} }));
+            }
+            // 方法2：直接关闭
+            window.close();
+            // 方法3：显示提示
+            setTimeout(() => {
+                alert('请手动关闭此标签页');
+            }, 500);
+        }, 100);
+        
+        return;
+    }
+    
+    // 其他工具
+    const result = `工具 ${tool_name} 已执行`;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+            type: 'mcp_tool_result',
+            data: { call_id: call_id, result: result }
+        }));
+    }
 }
-function send(){
-  const t = input.value.trim();
-  if(!t) return;
-  ws.send(JSON.stringify({type:'set_user_input',data:{text:t}}));
-  ws.send(JSON.stringify({type:'trigger_send_message'}));
-  input.value=''; input.style.height='auto';
+
+// 初始化WebSocket
+function initWS() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    
+    ws.onopen = () => {
+        console.log('✅ WebSocket已连接');
+        ws.send(JSON.stringify({ type: 'get_messages' }));
+        
+        const extId = getExtId();
+        console.log('📦 注册扩展:', extId);
+        
+        // 🔥 注册工具 - 工具名只用扩展ID，不加额外后缀
+        ws.send(JSON.stringify({
+            type: 'register_node_extension_mcp',
+            data: {
+                ext_id: extId,
+                tools: [
+                    {
+                        name: `${extId}_close`,  // 例如: le-with-node_close
+                        description: '关闭当前扩展页面',
+                        parameters: { type: 'object', properties: {} }
+                    }
+                ]
+            }
+        }));
+    };
+    
+    ws.onmessage = e => {
+        try {
+            const d = JSON.parse(e.data);
+            console.log('📥 收到消息类型:', d.type);
+            
+            if (d.type === 'messages_update' || d.type === 'broadcast_messages') {
+                render(d.data.messages);
+            }
+            if (d.type === 'call_mcp_tool') {
+                console.log('🔧 收到MCP调用');
+                handleMcpCall(d.data);
+            }
+            if (d.type === 'mcp_registered') {
+                console.log('✅ MCP注册成功');
+            }
+        } catch(err) {
+            console.error('解析失败:', err);
+        }
+    };
+    
+    ws.onclose = () => {
+        console.log('WebSocket断开，5秒后重连');
+        setTimeout(initWS, 5000);
+    };
+    
+    ws.onerror = err => {
+        console.error('WebSocket错误:', err);
+    };
 }
-function clear(){
-  ws.send(JSON.stringify({type:'trigger_clear_message'}));
+
+// 渲染消息
+function render(list) {
+    if (!list || !list.length) {
+        msgs.innerHTML = `<div id="empty"><i class="fa-regular fa-comments"></i><span>No messages yet</span></div>`;
+        return;
+    }
+    
+    msgs.innerHTML = list.map(m => {
+        if (m.role === 'system') return '';
+        const isCode = m.role === 'assistant';
+        let html = isCode ? marked.parse(m.pure_content || '') : (m.pure_content || m.content || '');
+        return `
+            <div class="msg ${m.role}">
+                <div class="msg-inner">
+                    <div class="icon">
+                        ${m.role === 'user' ? '<i class="fa-solid fa-user"></i>' : '<i class="fa-solid fa-robot"></i>'}
+                    </div>
+                    <div class="bubble ${isCode ? 'markdown-body' : ''}">${html}</div>
+                </div>
+            </div>`;
+    }).join('');
+    
+    msgs.scrollTop = msgs.scrollHeight;
+    Prism.highlightAllUnder(msgs);
 }
-input.addEventListener('input',()=>{ autoHeight(); ws.send(JSON.stringify({type:'set_user_input',data:{text:input.value}})); });
-input.addEventListener('keydown',e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); }});
-btn.addEventListener('click',send);
-clearBtn.addEventListener('click',clear);   // 新增
-function autoHeight(){ input.style.height='auto'; input.style.height=input.scrollHeight+'px'; }
+
+// 发送消息
+function send() {
+    const text = input.value.trim();
+    if (!text) return;
+    ws.send(JSON.stringify({ type: 'set_user_input', data: { text: text } }));
+    ws.send(JSON.stringify({ type: 'trigger_send_message' }));
+    input.value = '';
+    input.style.height = 'auto';
+}
+
+// 清空消息
+function clear() {
+    ws.send(JSON.stringify({ type: 'trigger_clear_message' }));
+}
+
+// 自动调整高度
+function autoHeight() {
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
+}
+
+// 页面关闭前清理
+window.addEventListener('beforeunload', () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+            type: 'unregister_node_extension_mcp',
+            data: { ext_id: MY_EXT_ID }
+        }));
+    }
+});
+
+// 事件绑定
+input.addEventListener('input', () => {
+    autoHeight();
+    ws.send(JSON.stringify({ type: 'set_user_input', data: { text: input.value } }));
+});
+input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        send();
+    }
+});
+btn.addEventListener('click', send);
+clearBtn.addEventListener('click', clear);
+
+// 启动
+getExtId();  // 初始化 MY_EXT_ID
 initWS();
+autoHeight();
+
+console.log('🚀 扩展已启动, ID:', MY_EXT_ID);
 </script>
 </body>
 </html>
